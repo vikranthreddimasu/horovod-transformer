@@ -34,6 +34,9 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 CACHE_DIR = os.environ.get("HF_HOME", os.path.expanduser("~/.cache/huggingface"))
 LOCAL_DATA_DIR = os.environ.get("LOCAL_DATA_DIR", "")
 
+# Force datasets cache to /workspace to avoid container disk quota issues
+os.environ["HF_DATASETS_CACHE"] = os.path.join(CACHE_DIR, "datasets")
+
 print(f"Cache directory: {CACHE_DIR}")
 print(f"Output directory: {DATA_DIR}")
 
@@ -126,12 +129,12 @@ print("\nProcessing train split (tokenize + group)...")
 train_processed = train_data.map(
     tokenize_function, batched=True,
     remove_columns=train_data.column_names,
-    num_proc=min(os.cpu_count() or 1, 8),
+    keep_in_memory=True,
     desc="Tokenizing train",
 )
 train_processed = train_processed.map(
     group_texts, batched=True,
-    num_proc=min(os.cpu_count() or 1, 8),
+    keep_in_memory=True,
     desc="Grouping train",
 )
 
@@ -139,12 +142,12 @@ print(f"\nProcessing val split (tokenize + group)...")
 val_processed = val_data.map(
     tokenize_function, batched=True,
     remove_columns=val_data.column_names,
-    num_proc=min(os.cpu_count() or 1, 8),
+    keep_in_memory=True,
     desc="Tokenizing val",
 )
 val_processed = val_processed.map(
     group_texts, batched=True,
-    num_proc=min(os.cpu_count() or 1, 8),
+    keep_in_memory=True,
     desc="Grouping val",
 )
 
