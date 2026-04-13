@@ -27,9 +27,7 @@ def _safe_git_commit() -> str:
 
 
 class RunRecorder:
-    """
-    Records training/validation metrics and metadata to a run directory (rank 0 only).
-    """
+    """Records training/validation metrics and metadata to a run directory (rank 0 only)."""
 
     def __init__(
         self,
@@ -39,7 +37,7 @@ class RunRecorder:
         run_name: Optional[str] = None,
     ):
         self.rank = rank
-        self.enabled = (rank == 0)
+        self.enabled = rank == 0
         self.base_dir = base_dir
         self.config = config
 
@@ -55,33 +53,22 @@ class RunRecorder:
         self.run_dir = os.path.join(base_dir, f"{ts}_{name}")
         os.makedirs(self.run_dir, exist_ok=True)
 
-        # Prepare CSV
+        # CSV metrics log
         self.metrics_path = os.path.join(self.run_dir, "metrics.csv")
         self._csv_file = open(self.metrics_path, mode="w", newline="")
         self._csv_writer = csv.writer(self._csv_file)
-        self._csv_writer.writerow(
-            [
-                "phase",  # train/val
-                "epoch",
-                "update",
-                "global_step",
-                "lr",
-                "loss",
-                "perplexity",
-                "accuracy",
-                "throughput",  # updates/s for train
-                "wall_time",
-            ]
-        )
+        self._csv_writer.writerow([
+            "phase", "epoch", "update", "global_step", "lr",
+            "loss", "perplexity", "accuracy", "throughput", "wall_time",
+        ])
         self._csv_file.flush()
 
-        # Save config used
+        # Save config snapshot
         try:
             save_config(config, os.path.join(self.run_dir, "config_used.yaml"))
         except Exception:
             pass
 
-        # Save metadata
         self._write_metadata()
 
     def _write_metadata(self):
@@ -89,39 +76,21 @@ class RunRecorder:
             "timestamp": datetime.now().isoformat(),
             "hostname": socket.gethostname(),
             "git_commit": _safe_git_commit(),
-            "slurm": {k: os.environ.get(k) for k in [
-                "SLURM_JOB_ID", "SLURM_JOB_NAME", "SLURM_NODELIST", "SLURM_NTASKS",
-                "SLURM_NTASKS_PER_NODE", "SLURM_MEM_PER_NODE", "SLURM_GPUS_PER_NODE"
-            ]},
         }
         try:
             import torch
-
-            meta.update(
-                {
-                    "torch_version": getattr(torch, "__version__", "unknown"),
-                    "cuda_available": torch.cuda.is_available(),
-                    "cuda_version": getattr(torch.version, "cuda", None),
-                    "gpu_count": torch.cuda.device_count() if torch.cuda.is_available() else 0,
-                    "gpu_names": [
-                        torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())
-                    ]
-                    if torch.cuda.is_available()
-                    else [],
-                }
-            )
-        except Exception:
-            pass
-
-        try:
-            import horovod.torch as hvd  # type: ignore
-
-            meta.update(
-                {
-                    "horovod_version": getattr(hvd, "__version__", "unknown"),
-                    "horovod_nccl_built": hvd.nccl_built() if hasattr(hvd, "nccl_built") else None,
-                }
-            )
+            meta.update({
+                "torch_version": torch.__version__,
+                "cuda_available": torch.cuda.is_available(),
+                "cuda_version": getattr(torch.version, "cuda", None),
+                "gpu_count": torch.cuda.device_count() if torch.cuda.is_available() else 0,
+                "gpu_names": [
+                    torch.cuda.get_device_name(i)
+                    for i in range(torch.cuda.device_count())
+                ] if torch.cuda.is_available() else [],
+                "distributed_backend": "nccl" if torch.distributed.is_initialized() else "none",
+                "world_size": torch.distributed.get_world_size() if torch.distributed.is_initialized() else 1,
+            })
         except Exception:
             pass
 
@@ -142,20 +111,13 @@ class RunRecorder:
     ):
         if not self.enabled:
             return
-        self._csv_writer.writerow(
-            [
-                "train",
-                epoch,
-                update,
-                global_step,
-                lr,
-                loss,
-                perplexity,
-                accuracy if accuracy is not None else "",
-                throughput if throughput is not None else "",
-                datetime.now().isoformat(),
-            ]
-        )
+        self._csv_writer.writerow([
+            "train", epoch, update, global_step, lr,
+            loss, perplexity,
+            accuracy if accuracy is not None else "",
+            throughput if throughput is not None else "",
+            datetime.now().isoformat(),
+        ])
         self._csv_file.flush()
 
     def log_val_epoch(
@@ -169,20 +131,12 @@ class RunRecorder:
     ):
         if not self.enabled:
             return
-        self._csv_writer.writerow(
-            [
-                "val",
-                epoch,
-                "",
-                global_step,
-                "",
-                loss,
-                perplexity,
-                accuracy if accuracy is not None else "",
-                "",
-                datetime.now().isoformat(),
-            ]
-        )
+        self._csv_writer.writerow([
+            "val", epoch, "", global_step, "",
+            loss, perplexity,
+            accuracy if accuracy is not None else "",
+            "", datetime.now().isoformat(),
+        ])
         self._csv_file.flush()
 
     @property
@@ -196,4 +150,3 @@ class RunRecorder:
                 self._csv_file.close()
             except Exception:
                 pass
-

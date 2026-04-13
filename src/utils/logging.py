@@ -31,7 +31,7 @@ def setup_logging(
     Returns:
         Configured logger instance.
     """
-    logger = logging.getLogger(f"horovod_training_rank{rank}")
+    logger = logging.getLogger(f"distributed_training_rank{rank}")
     logger.setLevel(level)
     logger.handlers.clear()
     
@@ -69,7 +69,7 @@ def setup_logging(
     return logger
 
 
-def get_logger(name: str = "horovod_training") -> logging.Logger:
+def get_logger(name: str = "distributed_training") -> logging.Logger:
     """
     Get or create a logger instance.
     

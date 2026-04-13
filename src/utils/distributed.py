@@ -1,203 +1,140 @@
 """
-Distributed training utilities using Horovod.
+Distributed training utilities using PyTorch DDP.
 
 Provides helpers for:
-- Horovod initialization with graceful fallback
+- Process group initialization (NCCL backend) via torchrun
 - Rank-aware operations (logging, saving, etc.)
 - GPU device setup
+- Tensor reduction across ranks
 """
 
 import os
-import sys
 from typing import Optional, Tuple
 
 import torch
+import torch.distributed as dist
 
 
-def setup_horovod(require_distributed: bool = True) -> Tuple[int, int, int, bool]:
+def setup_distributed() -> Tuple[int, int, int, torch.device]:
     """
-    Initialize Horovod and return distributed training information.
-    
-    Args:
-        require_distributed: If True and world_size < 2, exit after smoke test.
-        
+    Initialize PyTorch distributed training from torchrun environment variables.
+
+    When launched via ``torchrun --nproc_per_node=N``, the env vars RANK,
+    LOCAL_RANK, and WORLD_SIZE are set automatically. If they are absent
+    (e.g. single-GPU debugging), we fall back to single-process mode.
+
     Returns:
-        Tuple of (world_size, rank, local_rank, use_cuda)
-        
-    Raises:
-        SystemExit: If Horovod not available or world_size < 2 (when required)
+        Tuple of (rank, local_rank, world_size, device).
     """
-    try:
-        import horovod.torch as hvd
-    except ImportError:
-        print("[ERROR] Horovod not installed. Cannot perform distributed training.")
-        print("[INFO] Running CPU-only smoke test and exiting.")
-        return 1, 0, 0, False
-    
-    try:
-        hvd.init()
-    except Exception as e:
-        print(f"[ERROR] Failed to initialize Horovod: {e}")
-        print("[INFO] Running single-process mode.")
-        return 1, 0, 0, torch.cuda.is_available()
-    
-    world_size = hvd.size()
-    rank = hvd.rank()
-    local_rank = hvd.local_rank()
-    
-    # Setup CUDA device
-    use_cuda = torch.cuda.is_available()
-    if use_cuda:
-        torch.cuda.set_device(local_rank)
-        device_name = torch.cuda.get_device_name(local_rank)
-        if rank == 0:
-            print(f"[INFO] Using CUDA device: {device_name}")
-    else:
-        if rank == 0:
-            print("[WARN] CUDA not available. Running on CPU.")
-    
-    # Check if we have enough GPUs for distributed training
-    if world_size < 2:
-        if rank == 0:
-            print(f"[WARN] Only {world_size} process(es) detected.")
-            if require_distributed:
-                print("[WARN] Distributed training requires at least 2 GPUs.")
-                print("[INFO] This project requires distributed training. Exiting.")
-        return world_size, rank, local_rank, use_cuda
-    
+    if "RANK" not in os.environ:
+        # Single-process fallback (no torchrun)
+        device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+        return 0, 0, 1, device
+
+    rank = int(os.environ["RANK"])
+    local_rank = int(os.environ["LOCAL_RANK"])
+    world_size = int(os.environ["WORLD_SIZE"])
+
+    torch.cuda.set_device(local_rank)
+    device = torch.device(f"cuda:{local_rank}")
+
+    dist.init_process_group(backend="nccl")
+
     if rank == 0:
-        print(f"[INFO] Horovod initialized successfully:")
+        print(f"[INFO] Distributed training initialized:")
         print(f"  - World size: {world_size}")
-        print(f"  - Using CUDA: {use_cuda}")
-        if use_cuda:
-            print(f"  - GPU(s) per node: {torch.cuda.device_count()}")
-    
-    return world_size, rank, local_rank, use_cuda
+        print(f"  - Backend: nccl")
+        if torch.cuda.is_available():
+            print(f"  - GPU: {torch.cuda.get_device_name(local_rank)}")
+            print(f"  - GPUs per node: {torch.cuda.device_count()}")
+
+    return rank, local_rank, world_size, device
+
+
+def cleanup_distributed():
+    """Destroy the process group if initialized."""
+    if dist.is_initialized():
+        dist.destroy_process_group()
 
 
 def is_main_process(rank: Optional[int] = None) -> bool:
-    """
-    Check if current process is the main process (rank 0).
-    
-    Args:
-        rank: Process rank. If None, will try to get from Horovod.
-        
-    Returns:
-        True if main process, False otherwise.
-    """
+    """Check if current process is rank 0."""
     if rank is not None:
         return rank == 0
-    
-    try:
-        import horovod.torch as hvd
-        return hvd.rank() == 0
-    except (ImportError, RuntimeError):
-        # If Horovod not available, assume single process
-        return True
+    if dist.is_initialized():
+        return dist.get_rank() == 0
+    return True
 
 
 def print_once(message: str, rank: Optional[int] = None):
-    """
-    Print a message only from the main process.
-    
-    Args:
-        message: Message to print.
-        rank: Process rank. If None, will determine automatically.
-    """
+    """Print a message only from rank 0."""
     if is_main_process(rank):
         print(message, flush=True)
 
 
 def barrier():
-    """
-    Synchronization barrier for all processes.
-    Only effective if Horovod is initialized.
-    """
-    try:
-        import horovod.torch as hvd
-        hvd.allreduce(torch.tensor(0), name='barrier')
-    except (ImportError, RuntimeError):
-        pass
-
-
-def get_world_size() -> int:
-    """
-    Get the total number of processes in the distributed job.
-    
-    Returns:
-        Number of processes (1 if not distributed).
-    """
-    try:
-        import horovod.torch as hvd
-        return hvd.size()
-    except (ImportError, RuntimeError):
-        return 1
+    """Synchronization barrier across all ranks."""
+    if dist.is_initialized():
+        dist.barrier()
 
 
 def get_rank() -> int:
-    """
-    Get the rank of current process.
-    
-    Returns:
-        Process rank (0 if not distributed).
-    """
-    try:
-        import horovod.torch as hvd
-        return hvd.rank()
-    except (ImportError, RuntimeError):
-        return 0
+    """Return global rank (0 if not distributed)."""
+    return dist.get_rank() if dist.is_initialized() else 0
+
+
+def get_world_size() -> int:
+    """Return world size (1 if not distributed)."""
+    return dist.get_world_size() if dist.is_initialized() else 1
 
 
 def get_local_rank() -> int:
-    """
-    Get the local rank of current process on this node.
-    
-    Returns:
-        Local process rank (0 if not distributed).
-    """
-    try:
-        import horovod.torch as hvd
-        return hvd.local_rank()
-    except (ImportError, RuntimeError):
-        return 0
+    """Return local rank from env (0 if not distributed)."""
+    return int(os.environ.get("LOCAL_RANK", 0))
 
 
-def reduce_tensor(tensor: torch.Tensor, average: bool = True) -> torch.Tensor:
+def reduce_tensor(tensor: torch.Tensor, op: str = "avg") -> torch.Tensor:
     """
-    Reduce a tensor across all processes.
-    
+    All-reduce a tensor across all ranks.
+
     Args:
-        tensor: Tensor to reduce.
-        average: If True, compute average; otherwise sum.
-        
+        tensor: Tensor to reduce (modified in-place).
+        op: ``'avg'`` to average, ``'sum'`` to sum.
+
     Returns:
-        Reduced tensor.
+        The reduced tensor.
     """
-    try:
-        import horovod.torch as hvd
-        tensor = tensor.clone()
-        hvd.allreduce_(tensor, average=average)
-        return tensor
-    except (ImportError, RuntimeError):
+    if not dist.is_initialized() or dist.get_world_size() == 1:
         return tensor
 
+    tensor = tensor.clone()
+    dist.all_reduce(tensor, op=dist.ReduceOp.SUM)
+    if op == "avg":
+        tensor /= dist.get_world_size()
+    return tensor
 
-def metric_average(value: float, name: str = 'metric') -> float:
+
+def all_reduce_scalar(value: float, op: str = "avg", name: str = "metric") -> float:
     """
-    Average a scalar metric across all processes.
-    
+    All-reduce a single scalar across all ranks.
+
     Args:
-        value: Metric value to average.
-        name: Name for the metric (for Horovod operation naming).
-        
+        value: Scalar to reduce.
+        op: ``'avg'`` or ``'sum'``.
+        name: Unused, kept for API compat with old metric_average().
+
     Returns:
-        Averaged metric value.
+        Reduced scalar.
     """
-    try:
-        import horovod.torch as hvd
-        tensor = torch.tensor(value)
-        avg_tensor = hvd.allreduce(tensor, name=name, average=True)
-        return avg_tensor.item()
-    except (ImportError, RuntimeError):
+    if not dist.is_initialized() or dist.get_world_size() == 1:
         return value
 
+    tensor = torch.tensor(value, dtype=torch.float64, device="cuda")
+    dist.all_reduce(tensor, op=dist.ReduceOp.SUM)
+    if op == "avg":
+        tensor /= dist.get_world_size()
+    return tensor.item()
+
+
+# Backward-compatible alias used by existing call sites
+metric_average = all_reduce_scalar

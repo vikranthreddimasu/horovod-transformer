@@ -1,7 +1,5 @@
 """
-Horovod Distributed Training for Transformer Text Generation
-UMD MSML610 Course Project
+Distributed Training of a Llama-style Transformer for Text Generation.
 """
 
-__version__ = "1.0.0"
-
+__version__ = "2.0.0"

@@ -19,7 +19,7 @@ ENV/
 *.pth
 
 # Data (preprocessed data can be large)
-notebooks/data/preprocessed/v1/
+data/
 *.h5
 *.hdf5
 
@@ -28,6 +28,9 @@ checkpoints/
 logs/
 runs/
 *.log
+
+# Experiment tracking
+wandb/
 
 # IDE
 .vscode/
@@ -45,10 +48,6 @@ Thumbs.db
 *.bak
 *.cache
 
-# Horovod
-horovod_timeline.json
-
-# Slurm
-*.out
-*.err
-class_project/MSML610/Fall2025/Projects/UmdTask31_Horovod_Distributed_Training_of_a_Transformer_Model_for_Text_Generation/notebooks/data/preprocessed/
+# SSH keys (never commit these)
+id_*
+*.pem

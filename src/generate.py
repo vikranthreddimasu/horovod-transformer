@@ -1,7 +1,7 @@
 """
-Text generation module for custom transformer language model.
+Text generation module for the Llama-style transformer language model.
 
-Loads trained custom transformer models and generates text from prompts.
+Loads trained checkpoints and generates text from prompts.
 """
 
 import argparse
@@ -18,68 +18,63 @@ from .models.transformer_lm import TransformerLM
 def load_model_for_generation(
     checkpoint_path: str,
     config_path: str,
-    device: str = "cuda"
+    device: str = "cuda",
 ):
-    """
-    Load a trained custom transformer model for text generation.
-    
-    Args:
-        checkpoint_path: Path to model checkpoint.
-        config_path: Path to configuration file.
-        device: Device to load model on.
-        
+    """Load a trained model for text generation.
+
     Returns:
         Tuple of (model, tokenizer, config).
     """
-    # Load tokenizer (try to load from preprocessed data, fallback to downloading)
+    # Tokenizer
     print("[INFO] Loading tokenizer...")
     tokenizer_path = "data/preprocessed/tokenizer"
     if os.path.exists(tokenizer_path):
         tokenizer = GPT2TokenizerFast.from_pretrained(tokenizer_path)
         print(f"[INFO] Loaded tokenizer from: {tokenizer_path}")
     else:
-        cache_dir = os.environ.get('HF_HOME', None)
-        tokenizer = GPT2TokenizerFast.from_pretrained('gpt2', cache_dir=cache_dir)
-        print("[INFO] Loaded tokenizer from HuggingFace cache")
-    
+        cache_dir = os.environ.get("HF_HOME", None)
+        tokenizer = GPT2TokenizerFast.from_pretrained("gpt2", cache_dir=cache_dir)
+        print("[INFO] Loaded tokenizer from HuggingFace")
     tokenizer.pad_token = tokenizer.eos_token
-    
-    # Load configuration
-    print(f"[INFO] Loading model configuration from: {config_path}")
+
+    # Config
     config = load_config(config_path)
-    
-    # Create model
-    print("[INFO] Creating custom transformer model...")
+
+    # Model
+    print("[INFO] Creating model...")
     model = TransformerLM(
         vocab_size=config.model.vocab_size,
         d_model=config.model.d_model,
         n_heads=config.model.n_heads,
+        n_kv_heads=config.model.get("n_kv_heads", config.model.n_heads),
         n_layers=config.model.n_layers,
         d_ff=config.model.d_ff,
         max_seq_len=config.model.max_seq_len,
-        dropout=config.model.dropout
+        dropout=config.model.get("dropout", 0.0),
+        bias=config.model.get("bias", False),
     )
-    
+
     # Load checkpoint
-    print(f"[INFO] Loading checkpoint from: {checkpoint_path}")
-    checkpoint = torch.load(checkpoint_path, map_location=device)
-    
-    # Handle both full checkpoint and state_dict only
-    if 'model_state_dict' in checkpoint:
-        model.load_state_dict(checkpoint['model_state_dict'])
-        print(f"[INFO] Loaded checkpoint (epoch: {checkpoint.get('epoch', 'N/A')}, "
-              f"step: {checkpoint.get('step', 'N/A')})")
-    else:
-        model.load_state_dict(checkpoint)
-        print("[INFO] Loaded checkpoint (state_dict only)")
-    
-    # Move model to device
+    print(f"[INFO] Loading checkpoint: {checkpoint_path}")
+    checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=False)
+
+    state_dict = checkpoint.get("model_state_dict", checkpoint)
+    # Strip DDP 'module.' prefix if present
+    cleaned = {}
+    for k, v in state_dict.items():
+        cleaned[k.removeprefix("module.")] = v
+    model.load_state_dict(cleaned)
+
+    if "epoch" in checkpoint:
+        print(f"[INFO] Checkpoint epoch: {checkpoint['epoch']}, "
+              f"step: {checkpoint.get('step', 'N/A')}")
+
     model = model.to(device)
     model.eval()
-    
-    print(f"[INFO] Model loaded successfully on {device}")
-    print(f"[INFO] Model parameters: {sum(p.numel() for p in model.parameters()):,}")
-    
+
+    n_params = sum(p.numel() for p in model.parameters())
+    print(f"[INFO] Model loaded: {n_params:,} parameters on {device}")
+
     return model, tokenizer, config
 
 
@@ -91,258 +86,118 @@ def generate_text(
     temperature: float = 0.8,
     top_k: int = 50,
     top_p: float = 0.9,
+    repetition_penalty: float = 1.0,
     num_samples: int = 1,
-    device: str = "cuda"
+    device: str = "cuda",
 ) -> List[str]:
-    """
-    Generate text from a prompt.
-    
-    Args:
-        model: Trained model.
-        tokenizer: Tokenizer.
-        prompt: Input prompt text.
-        max_new_tokens: Maximum number of tokens to generate.
-        temperature: Sampling temperature.
-        top_k: Top-k sampling.
-        top_p: Nucleus sampling.
-        num_samples: Number of samples to generate.
-        device: Device to run generation on.
-        
-    Returns:
-        List of generated texts.
-    """
+    """Generate text from a prompt."""
     model.eval()
-    
-    # Tokenize prompt
-    inputs = tokenizer(prompt, return_tensors='pt')
-    input_ids = inputs['input_ids'].to(device)
-    
+
+    inputs = tokenizer(prompt, return_tensors="pt")
+    input_ids = inputs["input_ids"].to(device)
+
     print(f"\n[INFO] Prompt: {prompt}")
     print(f"[INFO] Generating {num_samples} sample(s)...")
     print("-" * 80)
-    
+
     generated_texts = []
-    
     for i in range(num_samples):
         with torch.no_grad():
-            # Generate (with AMP if on GPU for faster inference)
-            if device.startswith('cuda') and torch.cuda.is_available():
-                from torch.cuda.amp import autocast
-                with autocast():
-                    output_ids = model.generate(
-                        input_ids=input_ids,
-                        max_new_tokens=max_new_tokens,
-                        temperature=temperature,
-                        top_k=top_k,
-                        top_p=top_p,
-                        eos_token_id=tokenizer.eos_token_id
-                    )
-            else:
-                output_ids = model.generate(
-                    input_ids=input_ids,
-                    max_new_tokens=max_new_tokens,
-                    temperature=temperature,
-                    top_k=top_k,
-                    top_p=top_p,
-                    eos_token_id=tokenizer.eos_token_id
-                )
-            
-            # Decode
-            generated_text = tokenizer.decode(output_ids[0], skip_special_tokens=True)
-            generated_texts.append(generated_text)
-            
-            print(f"\n[Sample {i+1}]")
-            print(generated_text)
-            print("-" * 80)
-    
+            output_ids = model.generate(
+                input_ids=input_ids,
+                max_new_tokens=max_new_tokens,
+                temperature=temperature,
+                top_k=top_k,
+                top_p=top_p,
+                repetition_penalty=repetition_penalty,
+                eos_token_id=tokenizer.eos_token_id,
+            )
+        text = tokenizer.decode(output_ids[0], skip_special_tokens=True)
+        generated_texts.append(text)
+        print(f"\n[Sample {i + 1}]")
+        print(text)
+        print("-" * 80)
+
     return generated_texts
 
 
-def interactive_generation(
-    model,
-    tokenizer,
-    config,
-    device: str = "cuda"
-):
-    """
-    Interactive text generation loop.
-    
-    Args:
-        model: Trained model.
-        tokenizer: Tokenizer.
-        config: Configuration object.
-        device: Device to run generation on.
-    """
-    print("\n" + "="*80)
+def interactive_generation(model, tokenizer, config, device: str = "cuda"):
+    """Interactive text generation loop."""
+    print("\n" + "=" * 80)
     print("Interactive Text Generation")
-    print("="*80)
-    print("Enter a prompt to generate text. Type 'quit' or 'exit' to stop.")
-    print("="*80 + "\n")
-    
-    # Get default generation parameters from config
-    if config is not None and hasattr(config, 'generation'):
-        default_max_tokens = config.generation.max_new_tokens
-        default_temp = config.generation.temperature
-        default_top_k = config.generation.top_k
-        default_top_p = config.generation.top_p
-        default_num_samples = 1
-    else:
-        default_max_tokens = 100
-        default_temp = 0.8
-        default_top_k = 50
-        default_top_p = 0.9
-        default_num_samples = 1
-    
+    print("=" * 80)
+    print("Enter a prompt. Type 'quit' to stop.")
+    print("=" * 80 + "\n")
+
+    gen = config.generation if hasattr(config, "generation") else None
+
     while True:
-        # Get prompt
         prompt = input("\nPrompt: ").strip()
-        
-        if prompt.lower() in ['quit', 'exit', 'q']:
-            print("Exiting...")
+        if prompt.lower() in ("quit", "exit", "q"):
             break
-        
         if not prompt:
             print("Please enter a non-empty prompt.")
             continue
-        
-        # Generate with default parameters
+
         try:
-            generated_texts = generate_text(
-                model=model,
-                tokenizer=tokenizer,
-                prompt=prompt,
-                max_new_tokens=default_max_tokens,
-                temperature=default_temp,
-                top_k=default_top_k,
-                top_p=default_top_p,
-                num_samples=default_num_samples,
-                device=device
+            generate_text(
+                model, tokenizer, prompt,
+                max_new_tokens=getattr(gen, "max_new_tokens", 100),
+                temperature=getattr(gen, "temperature", 0.8),
+                top_k=getattr(gen, "top_k", 50),
+                top_p=getattr(gen, "top_p", 0.9),
+                repetition_penalty=getattr(gen, "repetition_penalty", 1.0),
+                device=device,
             )
-            
         except KeyboardInterrupt:
-            print("\nGeneration interrupted.")
-            continue
+            print("\nInterrupted.")
         except Exception as e:
-            print(f"[ERROR] Generation failed: {e}")
-            continue
+            print(f"[ERROR] {e}")
 
 
 def main():
-    """
-    Main entry point for text generation.
-    """
-    parser = argparse.ArgumentParser(description="Generate text using trained custom Transformer LM")
-    
-    # Model loading arguments
-    parser.add_argument(
-        "--checkpoint",
-        type=str,
-        required=True,
-        help="Path to model checkpoint"
-    )
-    parser.add_argument(
-        "--config",
-        type=str,
-        default="configs/config.yaml",
-        help="Path to configuration file"
-    )
-    
-    # Generation arguments
-    parser.add_argument(
-        "--prompt",
-        type=str,
-        default=None,
-        help="Input prompt for generation"
-    )
-    parser.add_argument(
-        "--max_new_tokens",
-        type=int,
-        default=100,
-        help="Maximum number of tokens to generate"
-    )
-    parser.add_argument(
-        "--temperature",
-        type=float,
-        default=0.8,
-        help="Sampling temperature"
-    )
-    parser.add_argument(
-        "--top_k",
-        type=int,
-        default=50,
-        help="Top-k sampling"
-    )
-    parser.add_argument(
-        "--top_p",
-        type=float,
-        default=0.9,
-        help="Nucleus (top-p) sampling"
-    )
-    parser.add_argument(
-        "--num_samples",
-        type=int,
-        default=1,
-        help="Number of samples to generate"
-    )
-    parser.add_argument(
-        "--interactive",
-        action="store_true",
-        help="Run in interactive mode"
-    )
-    parser.add_argument(
-        "--output",
-        type=str,
-        default=None,
-        help="Output file to save generated text"
-    )
-    parser.add_argument(
-        "--device",
-        type=str,
-        default="cuda" if torch.cuda.is_available() else "cpu",
-        help="Device to run generation on"
-    )
-    
+    parser = argparse.ArgumentParser(description="Generate text with trained Transformer LM")
+    parser.add_argument("--checkpoint", type=str, required=True)
+    parser.add_argument("--config", type=str, default="configs/config.yaml")
+    parser.add_argument("--prompt", type=str, default=None)
+    parser.add_argument("--max_new_tokens", type=int, default=100)
+    parser.add_argument("--temperature", type=float, default=0.8)
+    parser.add_argument("--top_k", type=int, default=50)
+    parser.add_argument("--top_p", type=float, default=0.9)
+    parser.add_argument("--repetition_penalty", type=float, default=1.0)
+    parser.add_argument("--num_samples", type=int, default=1)
+    parser.add_argument("--interactive", action="store_true")
+    parser.add_argument("--output", type=str, default=None)
+    parser.add_argument("--device", type=str,
+                        default="cuda" if torch.cuda.is_available() else "cpu")
     args = parser.parse_args()
-    
-    # Load model
-    print("[INFO] Loading model for generation...")
+
     model, tokenizer, config = load_model_for_generation(
-        checkpoint_path=args.checkpoint,
-        config_path=args.config,
-        device=args.device
+        args.checkpoint, args.config, args.device
     )
-    
-    # Interactive or single generation
+
     if args.interactive:
         interactive_generation(model, tokenizer, config, args.device)
     else:
         if args.prompt is None:
-            print("[ERROR] Please provide --prompt or use --interactive mode")
+            print("[ERROR] Provide --prompt or use --interactive")
             return
-        
-        # Generate text
-        generated_texts = generate_text(
-            model=model,
-            tokenizer=tokenizer,
-            prompt=args.prompt,
+        texts = generate_text(
+            model, tokenizer, args.prompt,
             max_new_tokens=args.max_new_tokens,
             temperature=args.temperature,
             top_k=args.top_k,
             top_p=args.top_p,
+            repetition_penalty=args.repetition_penalty,
             num_samples=args.num_samples,
-            device=args.device
+            device=args.device,
         )
-        
-        # Save to file if specified
-        if args.output is not None:
-            with open(args.output, 'w') as f:
-                f.write(f"Prompt: {args.prompt}\n")
-                f.write("="*80 + "\n\n")
-                for i, text in enumerate(generated_texts):
-                    f.write(f"Sample {i+1}:\n")
-                    f.write(text + "\n\n")
-                    f.write("-"*80 + "\n\n")
-            print(f"\n[INFO] Generated text saved to: {args.output}")
+        if args.output:
+            with open(args.output, "w") as f:
+                f.write(f"Prompt: {args.prompt}\n{'=' * 80}\n\n")
+                for i, text in enumerate(texts):
+                    f.write(f"Sample {i + 1}:\n{text}\n\n{'-' * 80}\n\n")
+            print(f"\n[INFO] Saved to: {args.output}")
 
 
 if __name__ == "__main__":

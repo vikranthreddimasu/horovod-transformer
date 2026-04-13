@@ -1,0 +1,52 @@
+# Small debug config — runs on CPU or single GPU
+# Use for local testing before deploying to multi-GPU
+
+model:
+  vocab_size: 50257
+  d_model: 256
+  n_heads: 4
+  n_kv_heads: 2
+  n_layers: 2
+  d_ff: 512
+  max_seq_len: 128
+  dropout: 0.0
+  bias: false
+  use_flash_attn: true
+
+training:
+  epochs: 2
+  per_gpu_batch_size: 4
+  gradient_accumulation_steps: 1
+  learning_rate: 1.0e-3
+  min_lr: 1.0e-4
+  warmup_steps: 100
+  weight_decay: 0.1
+  betas: [0.9, 0.95]
+  max_grad_norm: 1.0
+  amp_dtype: "fp32"
+  gradient_checkpointing: false
+  compile: false
+  log_interval: 10
+  save_interval: 100
+  eval_interval: 50
+
+data:
+  data_dir: "data/preprocessed/v1"
+  num_workers: 2
+
+generation:
+  max_new_tokens: 50
+  temperature: 0.8
+  top_k: 50
+  top_p: 0.9
+  repetition_penalty: 1.0
+
+paths:
+  checkpoint_dir: "checkpoints"
+  log_dir: "logs"
+  tensorboard_dir: "runs"
+
+distributed:
+  backend: "nccl"
+
+seed: 42
